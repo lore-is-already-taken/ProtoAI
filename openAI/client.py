@@ -30,9 +30,10 @@ class OpenAIClient:
             )
 
             vision_response = response.choices[0].message.content.strip()
+            detected_object = self.extract_object_from_response(vision_response)
             print("\n🔍 RAW OpenAI Response (Object Detection):\n", vision_response)
 
-            return vision_response
+            return detected_object
 
         except Exception as e:
             print(f"❌ Error detecting object: {e}")
@@ -52,9 +53,10 @@ class OpenAIClient:
             )
 
             vision_response = response.choices[0].message.content.strip()
+            suggested_movement = self.extract_suggested_movement(vision_response)
             print("\n🖐️ RAW OpenAI Response (Suggested Movement):\n", vision_response)
 
-            return vision_response
+            return suggested_movement
 
         except Exception as e:
             print(f"❌ Error generating suggested movement: {e}")

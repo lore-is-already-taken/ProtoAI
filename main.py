@@ -3,13 +3,13 @@ import logging
 import os
 import sys
 import time
-from typing import Optional, Tuple
 
 from dotenv import load_dotenv
 from fastapi import FastAPI, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
 
 from app.firebase.firestore import FirestoreHandler
+from app.utils.emg_context import get_emg_context
 from models import ImageRequest
 from openAI.client import OpenAIClient
 from prompts.prompts import HAND_PROMPT_3, HAND_PROMPT_EMG_FUSION
@@ -44,68 +44,6 @@ API_KEY = os.getenv("OPENAI_API_KEY")
 RASP_API_URL = os.getenv("RASP_API_URL")
 
 cliente_de_prueba = FirestoreHandler()
-
-
-def get_emg_context(label_detected: str) -> Optional[Tuple[str, str]]:
-    """
-    Retrieve EMG signal context based on the detected object label.
-    Returns a tuple containing the EMG context string and the sources used.
-    """
-    tag_to_exercise = {
-        "bottle": ["E2", "EA1"],
-        "cup": ["E3", "EA2"],
-        "phone": ["E5", "EA5"],
-    }
-
-    label = label_detected.lower()
-    matched_exercises = next(
-        (e for k, e in tag_to_exercise.items() if k in label), None
-    )
-
-    if not matched_exercises:
-        logger.warning(f"⚠️ No EMG mapping for label: '{label_detected}'")
-        return None
-
-    context_lines = []
-    used_sources = set()
-
-    # Iterate through EMG signal collections to find relevant data
-    for collection_name in ["emg_signals", "emg_signals_db2"]:
-        docs = cliente_de_prueba.db.collection(collection_name).stream()
-        for doc in docs:
-            emg_data = doc.to_dict()
-            exercise_val = emg_data.get("exercise", "")
-            if exercise_val not in matched_exercises:
-                continue
-
-            subject = emg_data.get("subject", "unknown")
-            shape = emg_data.get("shape", [])
-            emg_channels = emg_data.get("emg_by_channel", {})
-
-            # Build a summary of available EMG channels
-            all_channels = [
-                f"ch{i}: {emg_channels.get(f'ch{i}', [])[:3]}"
-                for i in range(len(emg_channels))
-            ]
-            context_lines.append(
-                f"- {collection_name.upper()} / Subject {subject}, shape {shape}, "
-                + " | ".join(all_channels)
-            )
-            used_sources.add(collection_name.upper())
-
-    if not context_lines:
-        logger.warning(f"⚠️ No EMG document found for exercises: {matched_exercises}")
-        return None
-
-    # Format EMG context string for further processing
-    emg_context = (
-        f"Exercises {', '.join(matched_exercises)} matched to the detected object.\n"
-        "EMG signals were retrieved from the following sources:\n"
-        + "\n".join(context_lines)
-        + "\nUse this signal information to refine the hand movement instruction."
-    )
-
-    return emg_context, ", ".join(sorted(used_sources))
 
 
 @app.get("/")
@@ -147,15 +85,13 @@ def upload_image(request: ImageRequest):
     start_time = time.time()
 
     # 1️⃣ Object detection using LLM
-    detected_object_response = client.detect_object(selected_model, image_data)
-    detected_object = client.extract_object_from_response(detected_object_response)
+    detected_object = client.detect_object(selected_model, image_data)
     logger.info(f"🧠 Detected object: '{detected_object}'")
 
     # 2️⃣ Suggest hand movement based on detected object
-    suggested_movement_response = client.generate_suggested_movement(
+    suggested_movement = client.generate_suggested_movement(
         selected_model, detected_object
     )
-    suggested_movement = client.extract_suggested_movement(suggested_movement_response)
 
     # 3️⃣ Generate standard hand movement instructions (vision only)
     vision_hand_response = client.generate_hand_movements(
@@ -180,7 +116,7 @@ def upload_image(request: ImageRequest):
     cliente_de_prueba.save_to_firestore(vision_result, collection="responses")
 
     # 5️⃣ Attempt to generate fused response with EMG data
-    emg_result_tuple = get_emg_context(detected_object)
+    emg_result_tuple = get_emg_context(detected_object, cliente_de_prueba)
     if emg_result_tuple:
         emg_context, emg_source = emg_result_tuple
         logger.info(f"✅ EMG sources used: {emg_source}")
